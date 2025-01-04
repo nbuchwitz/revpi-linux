@@ -1294,7 +1294,7 @@ static void pl011_rs485_tx_stop(struct uart_amba_port *uap)
 	u32 cr;
 
 	/* Release lock temporarily */
-	spin_unlock(&uap->port.lock);
+	uart_port_unlock(&uap->port);
 
 	/* Wait until hardware tx queue is empty */
 	while (!pl011_tx_empty(port)) {
@@ -1313,7 +1313,7 @@ static void pl011_rs485_tx_stop(struct uart_amba_port *uap)
 		mdelay(port->rs485.delay_rts_after_send);
 
 	/* Reclaim temporarily released lock */
-	spin_lock(&uap->port.lock);
+	uart_port_lock(&uap->port);
 
 	cr = pl011_read(uap, REG_CR);
 
@@ -1349,9 +1349,9 @@ static void pl011_tx_work_func(struct work_struct *ws)
 {
 	struct uart_amba_port *uap = container_of(ws, struct uart_amba_port,
 						  tx_work);
-	spin_lock(&uap->port.lock);
+	uart_port_lock(&uap->port);
 	pl011_tx_chars(uap, true);
-	spin_unlock(&uap->port.lock);
+	uart_port_unlock(&uap->port);
 }
 
 /* Start TX with programmed I/O only (no DMA) */
@@ -1385,10 +1385,10 @@ static void pl011_rs485_tx_start(struct uart_amba_port *uap)
 
 	if (port->rs485.delay_rts_before_send) {
 		/* Release lock temporarily */
-		spin_unlock(&uap->port.lock);
+		uart_port_unlock(&uap->port);
 		mdelay(port->rs485.delay_rts_before_send);
 		/* Reclaim temporarily released lock */
-		spin_lock(&uap->port.lock);
+		uart_port_lock(&uap->port);
 	}
 
 	uap->rs485_tx_started = true;
@@ -2011,10 +2011,10 @@ static void pl011_shutdown(struct uart_port *port)
 
 	pl011_dma_shutdown(uap);
 
-	spin_lock(&uap->port.lock);
+	uart_port_lock(&uap->port);
 	if ((port->rs485.flags & SER_RS485_ENABLED) && uap->rs485_tx_started)
 		pl011_rs485_tx_stop(uap);
-	spin_unlock(&uap->port.lock);
+	uart_port_unlock(&uap->port);
 
 	free_irq(uap->port.irq, uap);
 
