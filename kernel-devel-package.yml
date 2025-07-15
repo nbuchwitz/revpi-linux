@@ -1,0 +1,119 @@
+include:
+  - local: 'global-vars.yml'
+
+variables:
+  AUTHOR_NAME:
+    value: Henry Ford
+    description: Author used for the generated Debian package
+  RPI_ARCH_SUFFIX:
+    value: "-v8"
+    description: Architecture suffix for the Debian package name
+  REVPI_VERSION:
+    value: 0
+    description: RevPi version suffix for the Debian package name and version
+  DEB_DISTRO_VERSION:
+    value: 12
+    description: >
+      Debian distribution version (11 = bullseye, 12 = bookworm, etc.)
+  DOCKER_IMAGE:
+    value: "debian:bookworm"
+    description: The docker image to use for building the kernel
+  ARCH:
+    value: arm64
+    description: The architecture to build the kernel for
+
+build-kernel:
+  stage: build
+  image:
+    name: $DOCKER_IMAGE
+    entrypoint: [""]
+  tags:
+    - self-hosted
+    - host-arm64
+    - high-perf
+  # building the kernel on something small like a raspberry pi takes *ages*
+  # it takes around 160 minutes to build, so 180 minutes should be enough
+  timeout: 180 minutes
+  variables:
+    DEBIAN_FRONTEND: noninteractive
+    FORCE_COPYRIGHT_GEN: true
+  before_script:
+    - |
+      if [ "$CI_PIPELINE_SOURCE" = "schedule" ]; then
+        ARTIFACTORY_REPO="revpi-ci-nightly-artifacts"
+      else
+        ARTIFACTORY_REPO="revpi-ci-artifacts"
+      fi
+      export ARTIFACTORY_REPO
+    - export DATE=$(date "+%y%m%d")
+    - export ARTIFACTORY_UPLOAD_DIR="$ARTIFACTORY_REPO/${CI_PROJECT_NAME}/${DATE}_${CI_PIPELINE_ID}"
+    # install dependencies
+    - apt-get update
+        && apt-get install -y
+          bc
+          bison
+          build-essential
+          cpio
+          curl
+          debhelper
+          device-tree-compiler
+          flex
+          git
+          kmod
+          libelf-dev
+          libssl-dev
+          quilt
+          rsync
+
+    # helper variables
+    - export user="$(echo "$CI_EMAIL" | cut -d'@' -f1)"
+    - export host="$(echo "$CI_EMAIL" | cut -d'@' -f2)"
+    - export linux_version="$(grep '^VERSION = ' Makefile | sed -e 's/VERSION = //')"
+    - export linux_patchlevel="$(grep '^PATCHLEVEL = ' Makefile | sed -e 's/PATCHLEVEL = //')"
+    - export linux_sublevel="$(grep '^SUBLEVEL = ' Makefile | sed -e 's/SUBLEVEL = //')"
+    - export linux_upstream_version="${linux_version}.${linux_patchlevel}.${linux_sublevel}"
+    - export linux_rt_version="$(cat localversion-rt)" || true
+    - export short_hash="$(git rev-parse --short --verify HEAD 2>/dev/null)"
+    - export snapshot_version="+$(date +%y%m%d)+g$short_hash"
+    - export pkg_name_ext="${linux_upstream_version%.*}.0-revpi${REVPI_VERSION}-rpi${RPI_ARCH_SUFFIX}"
+    - export pkg_version="${linux_upstream_version}${linux_rt_version}-revpi${REVPI_VERSION}-1+revpi${DEB_DISTRO_VERSION}${snapshot_version}+1"
+
+    # these *need* to be make variables. environment variables do *not* work
+    - |
+      export make_opts="
+        --jobs=$(nproc)
+        KBUILD_BUILD_HOST=$host
+        KBUILD_BUILD_USER=$user
+        KERNELRELEASE=$pkg_name_ext
+        KDEB_PKGVERSION=$pkg_version
+        KDEB_SOURCENAME=linux-revpi${RPI_ARCH_SUFFIX}
+        KDEB_CHANGELOG_DIST=bookworm
+        DEBEMAIL=$CI_EMAIL
+        DEBFULLNAME=$name
+        INSTALL_MOD_STRIP=1
+      "
+  script:
+    - make $make_opts "revpi${RPI_ARCH_SUFFIX}_defconfig"
+    - make $make_opts deb-pkg
+    - mkdir build-result
+    - mv ../*.{deb,changes,buildinfo,gz,dsc} build-result/
+    # deploying the artifacts to Artifactory
+    - |
+      for i in build-result/*; do
+        curl \
+          -f \
+          -u "$ARTIFACTORY_USER:$ARTIFACTORY_TOKEN" \
+          -T "$i" \
+          "$ARTIFACTORY_URL/$ARTIFACTORY_UPLOAD_DIR/"
+      done
+    # Pass this variable to the lava-ci-trigger job, which is located in the gitlab-ci.yml file in the Linux repository.
+    - echo "ARTIFACTORY_UPLOAD_DIR=$ARTIFACTORY_UPLOAD_DIR" >> build.env
+  # https://docs.gitlab.com/ee/ci/yaml/artifacts_reports.html#artifactsreportsdotenv
+  artifacts:
+    reports:
+      dotenv: build.env
+
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - when: manual
